@@ -34,7 +34,7 @@ struct LiveInputState {
     chunk_size: usize,
     buf: Vec<f32>,
     analyser: LpcAnalyser,
-    frame_tx: Sender<LpcFrame>,
+    frame_tx: Sender<LpcFrame>
 }
 
 struct LiveOutputState {
@@ -112,7 +112,9 @@ fn data_out_callback(data: &mut [i16], state: &mut LiveOutputState) {
     while buf.len() < data.len() {
         let buf_len = buf.len();
 
-        if let Ok(frame) = state.frame_rx.recv() {
+        if let Ok(mut frame) = state.frame_rx.recv() {
+            vocode_frame(&mut frame, -12., 4.);
+
             buf.resize(buf_len+state.chunk_size, 0.);
             state.synthesiser.synthesise(&frame, &mut buf[buf_len..]);
         }
@@ -163,6 +165,17 @@ fn cmd_process(
     write_wav_mono(output, &audio_out, settings.sample_rate as usize)?;
 
     Ok(())
+}
+
+fn vocode_frame(frame: &mut LpcFrame, semitone_shift: f32, semitone_inc: f32) {
+    if let lpc::ExcitationSource::Voiced(freq) = &mut frame.source {
+        let mut semitone = (*freq).log2()*12.;
+
+        semitone -= semitone_shift;
+        semitone = (semitone/semitone_inc).round()*semitone_inc;
+
+        *freq = (semitone/12.).exp2();
+    }
 }
 
 /*fn extend_frame(
