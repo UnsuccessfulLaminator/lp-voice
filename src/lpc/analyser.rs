@@ -141,33 +141,35 @@ fn cube_autocorr(audio: &[f32], start_shift: usize, end_shift: usize)
         .collect()
 }
 
-fn lpc_coeffs(audio: &[f32], n: usize) -> Vec<f32> {
-    let mut mat = vec![0f32; (audio.len()-n)*n];
-    let mut coeffs = audio[n..].to_vec();
-    let mut singular_values = vec![0f32; n];
-    let mut rank = 0;
+fn lpc_coeffs(audio: &[f32], lpc_order: usize) -> Vec<f32> {
+    let n_samples = audio.len();
+    let mut prods = vec![0f32; lpc_order*(lpc_order+1)];
 
-    for i in 0..n {
-        for j in 0..audio.len()-n {
-            mat[i*(audio.len()-n)+j] = audio[n+j-(i+1)];
+    for i in 0..lpc_order+1 {
+        for j in i.max(1)-1..lpc_order {
+            for n in lpc_order..n_samples {
+                prods[i*lpc_order+j] += audio[n-i]*audio[n-j-1];
+            }
         }
     }
 
+    let (coeffs, mat) = prods.split_at_mut(lpc_order);
+    let mut ipiv = vec![0; lpc_order];
+
     unsafe {
-        let info = lapacke::sgelsd(
+        let info = lapacke::ssysv_rook(
             lapacke::Layout::ColumnMajor,
-            (audio.len()-n) as i32, n as i32, 1,
-            &mut mat, (audio.len()-n) as i32,
-            &mut coeffs, (audio.len()-n) as i32,
-            &mut singular_values,
-            -1., &mut rank
+            b'L', lpc_order as i32, 1,
+            mat, lpc_order as i32,
+            &mut ipiv,
+            coeffs, lpc_order as i32
         );
 
         if info != 0 {
-            eprintln!("SGELSD returned {info}");
+            panic!("SSYSV_ROOK failed with info = {info}");
         }
     }
 
-    coeffs.truncate(n);
-    coeffs
+    prods.truncate(lpc_order);
+    prods
 }
