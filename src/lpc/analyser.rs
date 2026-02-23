@@ -35,10 +35,10 @@ impl LpcAnalyser {
         let lpc_order = self.settings.lpc_order;
         let info = self.compute_info(samples);
         let silent = info.rms < 1e-3;
-        let coeffs = &self.settings.classifier_coeffs;
-        let metric = coeffs[0]*info.zero_crossing_rate
-            +coeffs[1]*info.energy_ratio
-            +coeffs[2]*info.corr_peak;
+        let classifier_coeffs = &self.settings.classifier_coeffs;
+        let metric = classifier_coeffs[0]*info.zero_crossing_rate
+            +classifier_coeffs[1]*info.energy_ratio
+            +classifier_coeffs[2]*info.corr_peak;
 
         let source = if !silent && metric > self.settings.classifier_thresh {
             ExcitationSource::Voiced(info.corr_peak_freq)
@@ -46,29 +46,28 @@ impl LpcAnalyser {
         else {
             ExcitationSource::Unvoiced
         };
-        
-        let (rms, coeffs) = if silent {
-            (0., vec![0.; lpc_order])
+
+        if silent {
+            let coeffs = vec![0.; lpc_order];
+
+            LpcFrame { rms: 0., coeffs, source }
         }
         else {
-            let coeffs_uncorrected = lpc_coeffs(samples, lpc_order);
-            let mut poles = lpc_to_poles(&coeffs_uncorrected);
+            let coeffs = lpc_coeffs(samples, lpc_order);
+            let frame = LpcFrame { rms: info.rms, coeffs, source };
+            let mut poles = frame.poles();
 
-            for p in &mut poles {
-                let norm = p.0.hypot(p.1);
+            for pole in &mut poles {
+                let norm = pole.0.hypot(pole.1);
 
                 if norm > 1. {
-                    p.0 /= norm;
-                    p.1 /= norm;
+                    pole.0 /= norm;
+                    pole.1 /= norm;
                 }
             }
 
-            let coeffs = lpc_from_poles(&poles);
-
-            (info.rms, coeffs)
-        };
-
-        LpcFrame { rms, coeffs, source }
+            LpcFrame::from_poles(&poles, frame.rms, frame.source)
+        }
     }
 
     fn compute_info(&mut self, samples: &[f32]) -> FrameInfo {
@@ -140,71 +139,6 @@ fn cube_autocorr(audio: &[f32], start_shift: usize, end_shift: usize)
             else { 0. }
         })
         .collect()
-}
-
-fn lpc_from_poles(poles: &[(f32, f32)]) -> Vec<f32> {
-    let mut coeffs = Vec::with_capacity(poles.len());
-
-    coeffs.push(1.);
-
-    for &(re, im) in poles {
-        if im == 0. {
-            coeffs.push(0.);
-
-            for i in (1..coeffs.len()).rev() {
-                coeffs[i] -= re*coeffs[i-1];
-            }
-        }
-        else if im > 0. {
-            let norm_sq = re*re+im*im;
-
-            coeffs.extend([0., 0.]);
-
-            for i in (2..coeffs.len()).rev() {
-                coeffs[i] -= 2.*re*coeffs[i-1];
-                coeffs[i] += norm_sq*coeffs[i-2];
-            }
-
-            coeffs[1] -= 2.*re*coeffs[0];
-        }
-    }
-
-    for coeff in &mut coeffs { *coeff *= -1.; }
-
-    coeffs.remove(0);
-    coeffs
-}
-
-fn lpc_to_poles(coeffs: &[f32]) -> Vec<(f32, f32)> {
-    let n = coeffs.len();
-    let mut mat = vec![0f32; n*n];
-    let mut roots_real = vec![0f32; n];
-    let mut roots_imag = vec![0f32; n];
-
-    for i in 0..n-1 {
-        mat[n*(i+1)+i] = 1.;
-    }
-
-    for i in 0..n {
-        mat[n*i+n-1] = coeffs[n-1-i];
-    }
-
-    unsafe {
-        let info = lapacke::sgeev(
-            lapacke::Layout::RowMajor,
-            b'N', b'N', n as i32,
-            &mut mat, n as i32,
-            &mut roots_real, &mut roots_imag,
-            &mut [], 1,
-            &mut [], 1
-        );
-
-        if info != 0 {
-            eprintln!("SGEEV returned {info}");
-        }
-    }
-
-    roots_real.into_iter().zip(roots_imag).collect()
 }
 
 fn lpc_coeffs(audio: &[f32], n: usize) -> Vec<f32> {
