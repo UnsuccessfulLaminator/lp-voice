@@ -1,0 +1,12 @@
+[package]
+name = "lp-voice"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.101"
+clap = { version = "4.5.57", features = ["derive"] }
+hound = "3.5.1"
+lapacke = "0.5.0"
+rand = "0.10.0"
+rand_distr = "0.6.0"
