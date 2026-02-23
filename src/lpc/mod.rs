@@ -24,8 +24,7 @@ pub const SETTINGS_8_KHZ: Settings = Settings {
 
 
 
-// Settings for analysis and synthesis (only the first two are used for
-// synthesis)
+// Settings for analysis and synthesis
 #[derive(Clone, Copy, PartialEq)]
 pub struct Settings {
     pub lpc_order: usize,
@@ -41,7 +40,7 @@ pub struct Settings {
 
 // Holds information from the audio analysis stage, prior to LPC calculations.
 // The values here are then used to decide what to do with a frame.
-pub struct FrameInfo {
+struct FrameInfo {
     pub rms: f32,
     pub zero_crossing_rate: f32,
     pub energy_ratio: f32,
@@ -49,12 +48,14 @@ pub struct FrameInfo {
     pub corr_peak_freq: f32
 }
 
+#[derive(Copy, Clone, PartialEq, PartialOrd, Debug)]
 pub enum ExcitationSource {
-    Voiced(f32),
-    Unvoiced
+    Unvoiced,
+    Voiced(f32)
 }
 
 // Holds everything needed to synthesise speech
+#[derive(Clone, PartialEq, Debug)]
 pub struct LpcFrame {
     pub rms: f32,
     pub coeffs: Vec<f32>,
