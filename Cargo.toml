@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.101"
 clap = { version = "4.5.57", features = ["derive"] }
+cpal = "0.17.3"
 hound = "3.5.1"
 lapacke = "0.5.0"
 rand = "0.10.0"

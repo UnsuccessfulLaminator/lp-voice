@@ -5,8 +5,11 @@ use biquad::BiquadFilter;
 use lpc::{LpcAnalyser, LpcSynthesiser, LpcFrame};
 
 use std::path::{PathBuf, Path};
+use std::sync::mpsc::{self, Sender, Receiver};
 use clap::{Parser, Subcommand};
 use hound::{WavReader, WavSpec, WavWriter};
+use cpal::traits::{HostTrait, DeviceTrait, StreamTrait};
+use anyhow::anyhow;
 
 
 
@@ -17,7 +20,8 @@ enum Command {
     Process {
         input: PathBuf,
         output: PathBuf
-    }
+    },
+    Live
 }
 
 #[derive(Parser)]
@@ -26,41 +30,139 @@ struct Args {
     cmd: Command
 }
 
+struct LiveInputState {
+    chunk_size: usize,
+    buf: Vec<f32>,
+    analyser: LpcAnalyser,
+    frame_tx: Sender<LpcFrame>,
+}
+
+struct LiveOutputState {
+    chunk_size: usize,
+    buf: Vec<f32>,
+    synthesiser: LpcSynthesiser,
+    frame_rx: Receiver<LpcFrame>
+}
+
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let lpc_settings = lpc::SETTINGS_8_KHZ;
-    let lpc_rate = lpc_settings.sample_rate;
-    let chunk_size = (FRAME_DURATION*lpc_rate) as usize;
-    let mut analyser = LpcAnalyser::new(lpc_settings);
-    let mut synthesiser = LpcSynthesiser::new(lpc_settings);
 
     match args.cmd {
+        Command::Live => cmd_live(lpc_settings),
         Command::Process { input, output } => {
-            let (mut audio, rate) = read_wav_to_mono(input)?;
-            let mut lowpass = BiquadFilter::new_lowpass(rate as f32, 3600.);
-            let mut highpass = BiquadFilter::new_highpass(rate as f32, 100.);
-
-            lowpass.apply_in_place(&mut audio);
-            highpass.apply_in_place(&mut audio);
-
-            let audio = downsample(&audio, rate, lpc_rate as usize);
-
-            let frames = audio.chunks_exact(chunk_size)
-                .map(|chunk| analyser.analyse(chunk))
-                .collect::<Vec<LpcFrame>>();
-
-            let mut audio_out = vec![0f32; frames.len()*chunk_size];
-            let chunks = audio_out.chunks_exact_mut(chunk_size);
-
-            for (chunk, frame) in chunks.zip(&frames) {
-                synthesiser.synthesise(frame, chunk);
-            }
-
-            write_wav_mono(output, &audio_out, lpc_rate as usize)?;
-
-            Ok(())
+            cmd_process(&input, &output, lpc_settings)
         }
     }
+}
+
+fn cmd_live(settings: lpc::Settings) -> anyhow::Result<()> {
+    let host = cpal::default_host();
+    let dev = host.default_output_device()
+        .ok_or(anyhow!("No output device"))?;
+
+    let chunk_size = (FRAME_DURATION*settings.sample_rate) as usize;
+    let (frame_tx, frame_rx) = mpsc::channel();
+
+    let config = cpal::StreamConfig {
+        channels: 1,
+        sample_rate: 8000,
+        buffer_size: cpal::BufferSize::Fixed(chunk_size as u32)
+    };
+
+    let mut input_state = LiveInputState {
+        chunk_size,
+        buf: vec![],
+        analyser: LpcAnalyser::new(settings),
+        frame_tx
+    };
+
+    let mut output_state = LiveOutputState {
+        chunk_size,
+        buf: vec![],
+        synthesiser: LpcSynthesiser::new(settings),
+        frame_rx
+    };
+
+    let in_stream = dev.build_input_stream(
+        &config,
+        move |data, _| data_in_callback(data, &mut input_state),
+        |err| println!("Input stream error: {err}"),
+        None
+    )?;
+
+    let out_stream = dev.build_output_stream(
+        &config,
+        move |data, _| data_out_callback(data, &mut output_state),
+        |err| println!("Output stream error: {err}"),
+        None
+    )?;
+
+    out_stream.play()?;
+    in_stream.play()?;
+
+    std::thread::sleep(std::time::Duration::from_secs(1000));
+
+    Ok(())
+}
+
+fn data_out_callback(data: &mut [i16], state: &mut LiveOutputState) {
+    let buf = &mut state.buf;
+
+    while buf.len() < data.len() {
+        let buf_len = buf.len();
+
+        if let Ok(frame) = state.frame_rx.recv() {
+            buf.resize(buf_len+state.chunk_size, 0.);
+            state.synthesiser.synthesise(&frame, &mut buf[buf_len..]);
+        }
+        else { return; }
+    }
+
+    for (sample_out, sample_in) in data.iter_mut().zip(&buf[..]) {
+        *sample_out = (sample_in*i16::MAX as f32) as i16;
+    }
+
+    buf.drain(..data.len());
+}
+
+fn data_in_callback(data: &[i16], state: &mut LiveInputState) {
+    let chunk_size = state.chunk_size;
+    let buf = &mut state.buf;
+
+    buf.extend(data.iter().map(|&x| x as f32/i16::MAX as f32));
+
+    for chunk in buf.chunks_exact(chunk_size) {
+        let _ = state.frame_tx.send(state.analyser.analyse(chunk));
+    }
+
+    buf.drain(..(buf.len()/chunk_size)*chunk_size);
+}
+
+fn cmd_process(
+    input: impl AsRef<Path>, output: impl AsRef<Path>, settings: lpc::Settings
+) -> anyhow::Result<()> {
+    let (mut audio, rate) = read_wav_to_mono(input)?;
+
+    BiquadFilter::new_lowpass(rate as f32, 3600.).apply_in_place(&mut audio);
+    BiquadFilter::new_highpass(rate as f32, 100.).apply_in_place(&mut audio);
+
+    let chunk_size = (FRAME_DURATION*settings.sample_rate) as usize;
+    let audio_in = downsample(&audio, rate, settings.sample_rate as usize);
+    let mut audio_out = vec![0f32; (audio_in.len()/chunk_size)*chunk_size];
+    let chunks_in = audio_in.chunks_exact(chunk_size);
+    let chunks_out = audio_out.chunks_exact_mut(chunk_size);
+
+    let mut analyser = LpcAnalyser::new(settings);
+    let mut synthesiser = LpcSynthesiser::new(settings);
+
+    for (chunk_in, chunk_out) in chunks_in.zip(chunks_out) {
+        synthesiser.synthesise(&analyser.analyse(chunk_in), chunk_out);
+    }
+
+    write_wav_mono(output, &audio_out, settings.sample_rate as usize)?;
+
+    Ok(())
 }
 
 /*fn extend_frame(
