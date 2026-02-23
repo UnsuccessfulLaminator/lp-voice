@@ -8,7 +8,7 @@ use rand_distr::StandardNormal;
 
 pub struct LpcSynthesiser {
     settings: Settings,
-    phase: usize,
+    phase: f32,
     rng: SmallRng,
     last_frame_tail: Vec<f32>,
     lowpass: BiquadFilter,
@@ -25,7 +25,7 @@ impl LpcSynthesiser {
 
         Self {
             settings,
-            phase: 0,
+            phase: 0.,
             rng: SmallRng::seed_from_u64(69),
             last_frame_tail: vec![0.; lpc_order],
             lowpass: BiquadFilter::new_lowpass(sample_rate, output_lowpass_f),
@@ -63,12 +63,14 @@ impl LpcSynthesiser {
                 }
             }
             ExcitationSource::Voiced(freq) => {
-                let period = (self.settings.sample_rate/freq) as usize;
+                let phase_step = freq/self.settings.sample_rate;
 
                 for sample in &mut *samples_out {
-                    *sample = if self.phase == 0 { ampl } else { 0. };
+                    let next_phase = (self.phase+phase_step)%1.;
 
-                    self.phase = (self.phase+1).min(period)%period;
+                    *sample = if next_phase < self.phase { ampl } else { 0. };
+
+                    self.phase = next_phase;
                 }
             }
         }
