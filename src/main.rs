@@ -24,10 +24,11 @@ fn main() -> anyhow::Result<()> {
     BiquadFilter::new_lowpass(rate as f32, 3600.).apply_in_place(&mut audio);
     BiquadFilter::new_highpass(rate as f32, 100.).apply_in_place(&mut audio);
 
-    let audio = downsample(&audio, rate, lpc::SAMPLE_RATE as usize);
-    let chunk_size = (FRAME_DURATION*lpc::SAMPLE_RATE) as usize;
-    let mut analyser = LpcAnalyser::new(10);
-    let mut synthesiser = LpcSynthesiser::new(10);
+    let settings = lpc::SETTINGS_8_KHZ;
+    let audio = downsample(&audio, rate, settings.sample_rate as usize);
+    let chunk_size = (FRAME_DURATION*settings.sample_rate) as usize;
+    let mut analyser = LpcAnalyser::new(settings);
+    let mut synthesiser = LpcSynthesiser::new(settings);
 
     let frames = audio.chunks_exact(chunk_size)
         .map(|chunk| analyser.analyse(chunk))
@@ -39,7 +40,7 @@ fn main() -> anyhow::Result<()> {
         synthesiser.synthesise(frame, chunk);
     }
 
-    write_wav_mono("out.wav", &audio_out, lpc::SAMPLE_RATE as usize)?;
+    write_wav_mono("out.wav", &audio_out, settings.sample_rate as usize)?;
 
     Ok(())
 }

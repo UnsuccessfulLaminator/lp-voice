@@ -3,50 +3,44 @@ use super::*;
 
 
 
-// These are all set by knowing what you're doing. Do I? Maybe.
-const LOWPASS_F: f32 = 1000.;     // Hz
-const VOICED_F_MIN: f32 = 70.;    // Hz
-const VOICED_F_MAX: f32 = 250.;   // Hz
-
-// These are used to make the voiced/unvoiced decision based on a linear
-// combination of zero crossing count, lowpass-filtered energy ratio, and peak
-// autocorrelation value.
-const CLASSIFIER_THRESH: f32 = 1.9757456447838673;
-const CLASSIFIER_COEFFS: [f32; 3] = [
-    4.91908415007577e-05,
-    1.5002443728649535,
-    1.4960547464400575
-];
-  
-// Range of shifts over which to compute the autocorrelation.
-const MIN_ACF_SHIFT: usize = (SAMPLE_RATE/VOICED_F_MAX) as usize;
-const MAX_ACF_SHIFT: usize = (SAMPLE_RATE/VOICED_F_MIN) as usize;
-
-
-
 pub struct LpcAnalyser {
-    lpc_order: usize,
+    settings: Settings,
+    min_acf_shift: usize,
+    max_acf_shift: usize,
     frame_buf: Vec<f32>,
     lowpass: BiquadFilter
 }
 
 impl LpcAnalyser {
-    pub fn new(lpc_order: usize) -> Self {
+    pub fn new(settings: Settings) -> Self {
+        let Settings {
+            sample_rate, input_lowpass_f,
+            voiced_f_min, voiced_f_max,
+            ..
+        } = settings;
+
+        let min_acf_shift = (sample_rate/voiced_f_max) as usize;
+        let max_acf_shift = (sample_rate/voiced_f_min) as usize;
+
         Self {
-            lpc_order,
+            settings,
+            min_acf_shift,
+            max_acf_shift,
             frame_buf: vec![],
-            lowpass: BiquadFilter::new_lowpass(SAMPLE_RATE, LOWPASS_F)
+            lowpass: BiquadFilter::new_lowpass(sample_rate, input_lowpass_f)
         }
     }
 
     pub fn analyse(&mut self, samples: &[f32]) -> LpcFrame {
+        let lpc_order = self.settings.lpc_order;
         let info = self.compute_info(samples);
         let silent = info.rms < 1e-3;
-        let metric = CLASSIFIER_COEFFS[0]*info.zero_crossing_rate
-            +CLASSIFIER_COEFFS[1]*info.energy_ratio
-            +CLASSIFIER_COEFFS[2]*info.corr_peak;
+        let coeffs = &self.settings.classifier_coeffs;
+        let metric = coeffs[0]*info.zero_crossing_rate
+            +coeffs[1]*info.energy_ratio
+            +coeffs[2]*info.corr_peak;
 
-        let source = if !silent && metric > CLASSIFIER_THRESH {
+        let source = if !silent && metric > self.settings.classifier_thresh {
             ExcitationSource::Voiced(info.corr_peak_freq)
         }
         else {
@@ -54,10 +48,10 @@ impl LpcAnalyser {
         };
         
         let (rms, coeffs) = if silent {
-            (0., vec![0.; self.lpc_order])
+            (0., vec![0.; lpc_order])
         }
         else {
-            let coeffs_uncorrected = lpc_coeffs(samples, self.lpc_order);
+            let coeffs_uncorrected = lpc_coeffs(samples, lpc_order);
             let mut poles = lpc_to_poles(&coeffs_uncorrected);
 
             for p in &mut poles {
@@ -78,16 +72,17 @@ impl LpcAnalyser {
     }
 
     fn compute_info(&mut self, samples: &[f32]) -> FrameInfo {
+        let sample_rate = self.settings.sample_rate;
         let buf = &mut self.frame_buf;
 
         buf.resize(samples.len(), 0.);
 
         self.lowpass.apply(samples, buf);
 
-        let corrs = cube_autocorr(buf, MIN_ACF_SHIFT, MAX_ACF_SHIFT);
+        let corrs = cube_autocorr(buf, self.min_acf_shift, self.max_acf_shift);
         let (corr_peak_idx, corr_peak) = argmax(&corrs, 0.);
-        let corr_peak_shift = MIN_ACF_SHIFT+corr_peak_idx;
-        let corr_peak_freq = SAMPLE_RATE as f32/corr_peak_shift as f32;
+        let corr_peak_shift = self.min_acf_shift+corr_peak_idx;
+        let corr_peak_freq = sample_rate as f32/corr_peak_shift as f32;
 
         let energy = samples.iter().map(|x| x*x).sum::<f32>();
         let energy_lowpass = buf.iter().map(|x| x*x).sum::<f32>();
@@ -97,7 +92,7 @@ impl LpcAnalyser {
             .filter(|win| (win[0] < 0.) != (win[1] < 0.))
             .count();
 
-        let duration = samples.len() as f32/SAMPLE_RATE;
+        let duration = samples.len() as f32/sample_rate;
         let zero_crossing_rate = zero_crossings as f32/duration;
         let rms = (energy/samples.len() as f32).sqrt();
 

@@ -6,30 +6,35 @@ use rand_distr::StandardNormal;
 
 
 
-const HIGHPASS_F: f32 = 100.;
-
-
-
 pub struct LpcSynthesiser {
-    lpc_order: usize,
+    settings: Settings,
     phase: usize,
     rng: SmallRng,
     last_frame_tail: Vec<f32>,
+    lowpass: BiquadFilter,
     highpass: BiquadFilter
 }
 
 impl LpcSynthesiser {
-    pub fn new(lpc_order: usize) -> Self {
+    pub fn new(settings: Settings) -> Self {
+        let Settings {
+            lpc_order, sample_rate,
+            output_lowpass_f, output_highpass_f,
+            ..
+        } = settings;
+
         Self {
-            lpc_order,
+            settings,
             phase: 0,
             rng: SmallRng::seed_from_u64(69),
             last_frame_tail: vec![0.; lpc_order],
-            highpass: BiquadFilter::new_highpass(SAMPLE_RATE, HIGHPASS_F)
+            lowpass: BiquadFilter::new_lowpass(sample_rate, output_lowpass_f),
+            highpass: BiquadFilter::new_highpass(sample_rate, output_highpass_f)
         }
     }
 
     pub fn synthesise(&mut self, frame: &LpcFrame, samples_out: &mut [f32]) {
+        let lpc_order = self.settings.lpc_order;
         let phase_init = self.phase;
 
         self.synthesise_uncorrected(frame, 1., samples_out);
@@ -41,10 +46,11 @@ impl LpcSynthesiser {
         self.phase = phase_init;
         self.synthesise_uncorrected(frame, scale, samples_out);
 
-        let tail = &samples_out[samples_out.len()-self.lpc_order..];
+        let tail = &samples_out[samples_out.len()-lpc_order..];
 
         self.last_frame_tail.copy_from_slice(tail);
         self.highpass.apply_in_place(samples_out);
+        self.lowpass.apply_in_place(samples_out);
     }
 
     fn synthesise_uncorrected(
@@ -57,7 +63,7 @@ impl LpcSynthesiser {
                 }
             }
             ExcitationSource::Voiced(freq) => {
-                let period = (SAMPLE_RATE/freq) as usize;
+                let period = (self.settings.sample_rate/freq) as usize;
 
                 for sample in &mut *samples_out {
                     *sample = if self.phase == 0 { ampl } else { 0. };
@@ -67,7 +73,7 @@ impl LpcSynthesiser {
             }
         }
 
-        let lpc_order = self.lpc_order;
+        let lpc_order = self.settings.lpc_order;
         let tail = &mut self.last_frame_tail;
 
         for i in 0..samples_out.len() {
