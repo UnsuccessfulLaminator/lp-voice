@@ -5,45 +5,82 @@ use biquad::BiquadFilter;
 use lpc::{LpcAnalyser, LpcSynthesiser, LpcFrame};
 
 use std::path::{PathBuf, Path};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use hound::{WavReader, WavSpec, WavWriter};
 
 
 
-const FRAME_DURATION: f32 = 0.03;
+const FRAME_DURATION: f32 = 0.025;
+
+#[derive(Subcommand)]
+enum Command {
+    Process {
+        input: PathBuf,
+        output: PathBuf
+    }
+}
 
 #[derive(Parser)]
 struct Args {
-    input: PathBuf
+    #[command(subcommand)]
+    cmd: Command
 }
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let (mut audio, rate) = read_wav_to_mono(&args.input)?;
+    let lpc_settings = lpc::SETTINGS_8_KHZ;
+    let lpc_rate = lpc_settings.sample_rate;
+    let chunk_size = (FRAME_DURATION*lpc_rate) as usize;
+    let mut analyser = LpcAnalyser::new(lpc_settings);
+    let mut synthesiser = LpcSynthesiser::new(lpc_settings);
 
-    BiquadFilter::new_lowpass(rate as f32, 3600.).apply_in_place(&mut audio);
-    BiquadFilter::new_highpass(rate as f32, 100.).apply_in_place(&mut audio);
+    match args.cmd {
+        Command::Process { input, output } => {
+            let (mut audio, rate) = read_wav_to_mono(input)?;
+            let mut lowpass = BiquadFilter::new_lowpass(rate as f32, 3600.);
+            let mut highpass = BiquadFilter::new_highpass(rate as f32, 100.);
 
-    let settings = lpc::SETTINGS_8_KHZ;
-    let audio = downsample(&audio, rate, settings.sample_rate as usize);
-    let chunk_size = (FRAME_DURATION*settings.sample_rate) as usize;
-    let mut analyser = LpcAnalyser::new(settings);
-    let mut synthesiser = LpcSynthesiser::new(settings);
+            lowpass.apply_in_place(&mut audio);
+            highpass.apply_in_place(&mut audio);
 
-    let frames = audio.chunks_exact(chunk_size)
-        .map(|chunk| analyser.analyse(chunk))
-        .collect::<Vec<LpcFrame>>();
+            let audio = downsample(&audio, rate, lpc_rate as usize);
 
-    let mut audio_out = vec![0f32; frames.len()*chunk_size];
+            let frames = audio.chunks_exact(chunk_size)
+                .map(|chunk| analyser.analyse(chunk))
+                .collect::<Vec<LpcFrame>>();
 
-    for (chunk, frame) in audio_out.chunks_exact_mut(chunk_size).zip(&frames) {
-        synthesiser.synthesise(frame, chunk);
+            let mut audio_out = vec![0f32; frames.len()*chunk_size];
+            let chunks = audio_out.chunks_exact_mut(chunk_size);
+
+            for (chunk, frame) in chunks.zip(&frames) {
+                synthesiser.synthesise(frame, chunk);
+            }
+
+            write_wav_mono(output, &audio_out, lpc_rate as usize)?;
+
+            Ok(())
+        }
     }
-
-    write_wav_mono("out.wav", &audio_out, settings.sample_rate as usize)?;
-
-    Ok(())
 }
+
+/*fn extend_frame(
+    frames: &mut Vec<LpcFrame>, idx: usize, duration: f32,
+    pitch_mul: f32, pitch_growth: f32,
+    tremolo_growth: f32, tremolo_freq: f32
+) {
+    for i in 0..(duration/FRAME_DURATION) as usize {
+        let t = i as f32*FRAME_DURATION;
+        let tremolo_ampl = (t*tremolo_growth-2.).exp()-(-2f32).exp();
+        let mut new_frame = frames[idx].clone();
+
+        if let lpc::ExcitationSource::Voiced(ref mut freq) = new_frame.source {
+            *freq = (*freq)*pitch_mul*(t*pitch_growth).exp();
+            *freq *= 1.+tremolo_ampl*(6.2831853*tremolo_freq*t).cos();
+        }
+
+        frames.insert(idx+1+i, new_frame);
+    }
+}*/
 
 fn downsample(audio: &[f32], in_rate: usize, out_rate: usize) -> Vec<f32> {
     if out_rate > in_rate {
