@@ -34,7 +34,7 @@ fn main() -> anyhow::Result<()> {
         .map(|chunk| analyser.analyse(chunk))
         .collect::<Vec<LpcFrame>>();
 
-    let mut audio_out = vec![0f32; (audio.len()/chunk_size)*chunk_size];
+    let mut audio_out = vec![0f32; frames.len()*chunk_size];
 
     for (chunk, frame) in audio_out.chunks_exact_mut(chunk_size).zip(&frames) {
         synthesiser.synthesise(frame, chunk);
@@ -44,47 +44,6 @@ fn main() -> anyhow::Result<()> {
 
     Ok(())
 }
-
-/*fn lpc_coeffs(audio: &[f32], mat: &mut [f32], coeffs: &mut [f32]) {
-    let n_coeffs = coeffs.len();
-    let n_samples = audio.len();
-
-    mat.fill(0.);
-    coeffs.fill(0.);
-
-    for i in 0..n_coeffs {
-        for j in 0..i+1 {
-            for n in n_coeffs..n_samples {
-                mat[i*n_coeffs+j] += audio[n-i-1]*audio[n-j-1];
-            }
-
-            mat[i*n_coeffs+j] /= (n_samples-n_coeffs) as f32;
-            mat[j*n_coeffs+i] = mat[i*n_coeffs+j];
-        }
-
-        for n in n_coeffs..n_samples {
-            coeffs[i] += audio[n]*audio[n-i-1];
-        }
-
-        coeffs[i] /= (n_samples-n_coeffs) as f32;
-    }
-
-    let mut ipiv = vec![0; n_coeffs];
-
-    unsafe {
-        let status = lapacke::ssysv_rook(
-            lapacke::Layout::ColumnMajor,
-            b'U', n_coeffs as i32, 1,
-            mat, n_coeffs as i32,
-            &mut ipiv,
-            coeffs, n_coeffs as i32
-        );
-
-        if status != 0 {
-            eprintln!("Status: {status}");
-        }
-    }
-}*/
 
 fn downsample(audio: &[f32], in_rate: usize, out_rate: usize) -> Vec<f32> {
     if out_rate > in_rate {
