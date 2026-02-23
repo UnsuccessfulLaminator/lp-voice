@@ -121,7 +121,7 @@ fn cube_autocorr(audio: &[f32], start_shift: usize, end_shift: usize)
 -> Vec<f32> {
     let audio_max = audio.iter().fold(0f32, |acc, &x| acc.max(x.abs()));
 
-    (start_shift..end_shift)
+    (start_shift..=end_shift)
         .map(|shift| {
             let (mut sxx, mut syy, mut sxy) = (0., 0., 0.);
 
